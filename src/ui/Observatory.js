@@ -53,7 +53,7 @@ export default class Observatory {
         this.credits = document.createElement('footer');
         this.credits.className = 'cosmic-credits';
         this.credits.hidden = true;
-        this.credits.innerHTML = `<a href="https://purvang.vercel.app/" target="_blank" rel="noopener">made with Purvang ↗</a><span>A small experiment in the very large.</span>`;
+        this.credits.innerHTML = `<a href="https://purvang.app/" target="_blank" rel="noopener">made with Purvang ↗</a><span>A small experiment in the very large.</span>`;
         document.body.append(this.credits);
         this.syncReduced();
     }

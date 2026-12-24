@@ -40,3 +40,39 @@ export function mulberry32(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+export const fract = (x) => x - Math.floor(x);
+
+// Smoothly interpolated keyframes: [[p, value], ...] with values as numbers or arrays.
+export function track(keys, p) {
+  if (p <= keys[0][0]) return keys[0][1];
+  const last = keys[keys.length - 1];
+  if (p >= last[0]) return last[1];
+  let i = 0;
+  while (p > keys[i + 1][0]) i++;
+  const [pa, a] = keys[i], [pb, b] = keys[i + 1], t = smoothstep(pa, pb, p);
+  return Array.isArray(a) ? a.map((v, k) => lerp(v, b[k], t)) : lerp(a, b, t);
+}
+
+// Same, but geometric: right for distances, which should shrink by ratios.
+export const trackLog = (keys, p) => Math.exp(track(keys.map(([k, v]) => [k, Math.log(v)]), p));
+
+// Monotone cubic (Fritsch-Carlson) through keyframes, so a camera never stops
+// dead at a key the way smoothstep segments do.
+export function flow(keys, p) {
+  const n = keys.length;
+  if (p <= keys[0][0]) return keys[0][1];
+  if (p >= keys[n - 1][0]) return keys[n - 1][1];
+  let i = 0;
+  while (p > keys[i + 1][0]) i++;
+  const slope = (j) => (keys[j + 1][1] - keys[j][1]) / (keys[j + 1][0] - keys[j][0]);
+  const tangent = (j) => {
+    if (j === 0 || j === n - 1) return 0;
+    const a = slope(j - 1), b = slope(j);
+    return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+  };
+  const h = keys[i + 1][0] - keys[i][0], t = (p - keys[i][0]) / h, t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * keys[i][1] + (t3 - 2 * t2 + t) * h * tangent(i)
+    + (3 * t2 - 2 * t3) * keys[i + 1][1] + (t3 - t2) * h * tangent(i + 1);
+}
+export const flowLog = (keys, p) => Math.exp(flow(keys.map(([k, v]) => [k, Math.log(v)]), p));

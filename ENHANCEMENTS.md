@@ -1,22 +1,25 @@
-# Restored universe, enhanced observatory
+# Rework notes, December 2026
 
-The user requested the original cosmic experience back, including its Big Bang and galaxy merger. `index.html`, the main entry point, the stylesheet and the README were first restored from `b643b5f`. The original nine scene classes and collision integrator remain the foundation.
+The nine acts, their order, the Begin doorway, the generated score, the cosmic
+clock, the chapter map, the time scrubber and drift playback are all kept. The
+rendering, the interface and the sound engine were rebuilt.
 
-## What changed
+## Causes of the old faults
 
-The page remains one full-screen canvas. It does not use Halcyon's scrolling editorial sections or Anima's botanical composition. A subtle cosmic-web field gives early galaxies dimensional context. During the existing collision, camera position, field of view and galaxy orientation now follow reversible progress. Narration has individual word reveals. The new observatory controls provide chapter selection, a time slider, optional drift playback and motion reduction. The final frame includes the portfolio credit.
+| Fault | Cause | Fix |
+| --- | --- | --- |
+| Grey blacks with a screen-door grid | Grain was added to linear light before tone mapping, so it was clipped at zero and could only brighten; its hash repeated on whole pixels | Grain and triangular dither in display space, fading out at black |
+| Words flipping between black and white | Each word sampled the picture and chose its own ink | One ink, and a picture that dims under it |
+| Hitches of 60 to 150 ms while scrolling | Shaders compiled and buffers uploaded when an act first appeared | Every act is drawn into the real targets behind the doorway |
+| Vinyl-record galaxies | Evenly spaced rings of points | A raymarched disc with logarithmic arms, absorption and a resolved star layer |
+| Blurry final ball | A small sphere with bloom | A dot of about three pixels in a band of scattered light |
 
-The nine-act timeline is artistically compressed. The opening is a poetic interpretation, not a claim that science has established what preceded the Big Bang. The early clock no longer runs backward between the Big Bang and inflation labels. Reduced motion removes camera shake and chromatic effects, lowers the flash, freezes decorative time and redraws only on input.
+## Checked references
 
-## Research
+- [NASA: The Big Bang](https://science.nasa.gov/universe/the-big-bang/)
+- [W3C: Three flashes or below threshold](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold)
+- [W3C: Pause, Stop, Hide](https://www.w3.org/WAI/WCAG22/Understanding/pause-stop-hide)
 
-- [Codrops — Cinematic 3D Scroll Experiences](https://tympanus.net/codrops/2025/11/19/how-to-build-cinematic-3d-scroll-experiences-with-gsap/): coordinate camera, lighting, shader and typography changes around one progress value.
-- [NASA — The Big Bang](https://science.nasa.gov/universe/the-big-bang/): scientific grounding for the early-universe context and uncertainty around the earliest instant.
-- [GSAP ScrollTrigger](https://gsap.com/docs/v3/Plugins/ScrollTrigger/): scrubbing and responsive layout principles. Nihilo retains its original native-scroll implementation.
-- [W3C — Pause, Stop, Hide](https://www.w3.org/WAI/WCAG22/Understanding/pause-stop-hide): controls for ongoing motion.
+## No longer used, kept in the tree
 
-## Verification
-
-The Vite production build passes. Source-level tests instantiate all nine Three.js scene geometries, including the original baked collision. They check finite values at representative epochs and deterministic camera/collision values after scrubbing backward. Simulated-DOM tests exercise chapter selection, direct scrubbing, drift controls, reduced motion, credits and word construction.
-
-These checks do not replace a GPU-rendered browser review. That review is still blocked by the saved browser permission setting, even after the user authorized it in chat.
+`src/experience.js`, `src/core/Experience.js`, `src/world/SceneBase.js`, `src/world/CosmicWeb.js`, `src/world/lib/galaxy.js`, `src/world/scenes/Starfield.js`, `src/ui/AdaptiveContrast.js`, `src/ui/Interface.js`, `src/ui/Observatory.js`, `src/lib/webgl.js`, `public/assets/*`, `tools/render-film.py`.

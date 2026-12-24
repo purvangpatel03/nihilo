@@ -1,190 +1,119 @@
 import { clamp, lerp } from '../lib/math.js';
 
-// The nine acts of EX NIHILO, laid along the 0..1 scroll.
-// Ranges are contiguous; each scene fades across its own soft window.
+// The nine acts of EX NIHILO along the 0..1 scroll. Ranges are contiguous;
+// every world fades across its own soft window around its act.
+// `still` is the frame each act rests on when motion is reduced, `enter` is
+// where the chapter map sets you down.
 export const ACTS = [
-  { id: 'void', name: 'The Quantum Dark', start: 0.0, end: 0.11 },
-  { id: 'bang', name: 'Let There Be', start: 0.11, end: 0.2 },
-  { id: 'inflation', name: 'Inflation', start: 0.2, end: 0.32 },
-  { id: 'particles', name: 'Particle Era', start: 0.32, end: 0.45 },
-  { id: 'firstlight', name: 'First Light', start: 0.45, end: 0.57 },
-  { id: 'stars', name: 'First Stars', start: 0.57, end: 0.69 },
-  { id: 'galaxies', name: 'Galaxies', start: 0.69, end: 0.81 },
-  { id: 'collision', name: 'Collisions', start: 0.81, end: 0.92 },
-  { id: 'here', name: 'You Are Here', start: 0.92, end: 1.0 },
+  { id: 'void', tone: '#c3b2ff', numeral: 'I', name: 'The Quantum Dark', start: 0.0, end: 0.09, still: 0.062, enter: 0.012 },
+  { id: 'bang', tone: '#ffb98a', numeral: 'II', name: 'Let There Be', start: 0.09, end: 0.17, still: 0.134, enter: 0.098 },
+  { id: 'inflation', tone: '#a9bcff', numeral: 'III', name: 'Inflation', start: 0.17, end: 0.27, still: 0.218, enter: 0.19 },
+  { id: 'particles', tone: '#ffb18a', numeral: 'IV', name: 'The Particle Era', start: 0.27, end: 0.39, still: 0.352, enter: 0.302 },
+  { id: 'firstlight', tone: '#ffc98c', numeral: 'V', name: 'First Light', start: 0.39, end: 0.51, still: 0.462, enter: 0.42 },
+  { id: 'stars', tone: '#cdb8ff', numeral: 'VI', name: 'First Stars', start: 0.51, end: 0.64, still: 0.592, enter: 0.536 },
+  { id: 'galaxies', tone: '#ffe0b0', numeral: 'VII', name: 'Galaxies', start: 0.64, end: 0.755, still: 0.728, enter: 0.69 },
+  { id: 'collision', tone: '#ffafbe', numeral: 'VIII', name: 'Collisions', start: 0.755, end: 0.88, still: 0.822, enter: 0.786 },
+  { id: 'here', tone: '#a9d0ff', numeral: 'IX', name: 'You Are Here', start: 0.88, end: 1.0, still: 0.992, enter: 0.97 },
 ];
 
-// The instant the universe detonates. Everything A/V pivots around this.
-export const BANG_AT = 0.152;
+// The instant the universe begins to expand. Light, sound and shock share it.
+export const BANG_AT = 0.114;
+// The instant the first star lights.
+export const IGNITION = 0.586;
 
-export function actAt(p) {
-  for (let i = 0; i < ACTS.length; i++) {
-    if (p < ACTS[i].end || i === ACTS.length - 1) return ACTS[i];
+export const actIndex = (p) => {
+  const i = ACTS.findIndex((a) => p < a.end);
+  return i < 0 ? ACTS.length - 1 : i;
+};
+export const actAt = (p) => ACTS[actIndex(p)];
+export const localProgress = (p, act) => clamp((p - act.start) / (act.end - act.start), 0, 1);
+
+// ---- Cosmic time -------------------------------------------------------------
+// Age is interpolated in log10(seconds) between anchors, so it never jumps or
+// runs backwards. The scroll is a compressed, uneven map of time, not a scale.
+export const YEAR = 3.15576e7;
+const yr = (n) => Math.log10(n * YEAR);
+const AGE = [
+  [0.09, -43], // the Planck time: earlier than this, no tested physics
+  [0.17, -36],
+  [0.27, -32], // a common estimate for the end of inflation
+  [0.312, -6], // quarks become protons and neutrons, about 10^-6 to 10^-5 s
+  [0.342, 0],
+  [0.39, Math.log10(1200)], // about 20 minutes: nucleosynthesis is over
+  [0.436, yr(3.8e5)], // recombination
+  [0.478, yr(3.8e5) + 0.0001],
+  [0.51, yr(2.5e7)], // the dark ages
+  [0.575, yr(1.8e8)], // the first stars: roughly 100 to 200 million years
+  [0.64, yr(6e8)],
+  [0.755, yr(4e9)],
+  [0.88, yr(6.2e9)],
+  [0.925, yr(13.8e9)],
+];
+export function logAge(p) {
+  if (p < AGE[0][0]) return null;
+  for (let i = 0; i < AGE.length - 1; i++) {
+    const [a, u] = AGE[i], [b, v] = AGE[i + 1];
+    if (p <= b) return lerp(u, v, (p - a) / (b - a));
   }
-  return ACTS[ACTS.length - 1];
+  return AGE[AGE.length - 1][1];
 }
 
-export function localProgress(p, act) {
-  return clamp((p - act.start) / (act.end - act.start), 0, 1);
+// Temperature of the background radiation, as a power of ten in kelvin.
+// Radiation era: T ~ 1.5e10 K / sqrt(t). After recombination: 2.725 K (1 + z)
+// with matter-dominated growth, which lands on today's value within 1%.
+export function logTemperature(logT) {
+  if (logT === null || logT < -32.001) return null; // before reheating: unknown
+  const recombination = yr(3.8e5), minutes = Math.log10(1200);
+  if (logT <= minutes) return 10.18 - logT / 2 - 0.25 * clamp(-logT / 6);
+  const cold = Math.log10(3000);
+  if (logT < recombination) return lerp(10.18 - minutes / 2, cold, (logT - minutes) / (recombination - minutes));
+  return cold - (2 / 3) * (logT - recombination);
 }
 
-// ---- The cosmic clock (diegetic) -----------------------------------------
-const SUP = { '-': '⁻', 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
-const sup = (n) =>
-  String(n)
-    .split('')
-    .map((c) => SUP[c] ?? c)
-    .join('');
+const plain = (n) => Math.round(n).toLocaleString('en-US');
+const round = (n, digits) => Number(n.toPrecision(digits));
 
-const commas = (n) => Math.round(n).toLocaleString('en-US');
+// Readouts as { value, power, unit }: "10" + power + "s", or a plain value + unit.
+export function formatAge(logT) {
+  if (logT === null) return { value: '?', unit: '' };
+  if (logT < -0.5) return { value: '10', power: Math.round(logT), unit: 's' };
+  const s = 10 ** logT;
+  if (s < 90) return { value: plain(s), unit: Math.round(s) === 1 ? 'second' : 'seconds' };
+  if (s < 5400) return { value: plain(s / 60), unit: 'minutes' };
+  if (s < 2 * 86400) return { value: plain(s / 3600), unit: 'hours' };
+  if (s < 2 * YEAR) return { value: plain(s / 86400), unit: 'days' };
+  const y = s / YEAR;
+  if (y < 1e6) return { value: plain(round(y, 2)), unit: 'years' };
+  if (y < 9.5e8) return { value: plain(round(y / 1e6, 2)), unit: 'million years' };
+  return { value: (y / 1e9).toFixed(1), unit: 'billion years' };
+}
+export function formatTemperature(logK) {
+  if (logK === null) return { value: 'unknown', unit: '' };
+  if (logK >= 5) return { value: '10', power: Math.round(logK), unit: 'K' };
+  const k = 10 ** logK;
+  return { value: k > 100 ? plain(round(k, 2)) : k > 10 ? plain(k) : k.toFixed(1), unit: 'K' };
+}
 
-// Returns { value, epoch } for the readout in the top-right.
+export const EPOCHS = [
+  [0.09, 'before the first instant'],
+  [0.17, 'the first instant'],
+  [0.27, 'cosmic inflation'],
+  [0.312, 'quark plasma'],
+  [0.342, 'the first protons'],
+  [0.39, 'the first nuclei'],
+  [0.434, 'opaque plasma'],
+  [0.478, 'recombination'],
+  [0.548, 'the dark ages'],
+  [0.64, 'cosmic dawn'],
+  [0.755, 'the great assembly'],
+  [0.88, 'the age of collisions'],
+  [0.925, 'the long quiet'],
+  [2, 'now'],
+];
+export const epochAt = (p) => EPOCHS.find(([end]) => p < end)[1];
+
 export function clockFor(p) {
-  const act = actAt(p);
-  const t = localProgress(p, act);
-  switch (act.id) {
-    case 'void':
-      return { value: 't = 0', epoch: 'the quantum dark' };
-    case 'bang': {
-      const exp = Math.round(lerp(-43, -36, t));
-      return { value: `t = 10${sup(exp)} s`, epoch: 'the first instant' };
-    }
-    case 'inflation': {
-      const exp = Math.round(lerp(-36, -32, t));
-      return { value: `t = 10${sup(exp)} s`, epoch: 'cosmic inflation' };
-    }
-    case 'particles': {
-      if (t < 0.5) {
-        const exp = Math.round(lerp(-6, 0, t * 2));
-        return { value: `t = 10${sup(exp)} s`, epoch: 'the particle forge' };
-      }
-      const secs = lerp(1, 180, (t - 0.5) * 2);
-      return { value: `t = ${secs < 90 ? Math.round(secs) + ' s' : '3 min'}`, epoch: 'nucleosynthesis' };
-    }
-    case 'firstlight':
-      return { value: `t = ${commas(lerp(240000, 380000, t))} yr`, epoch: 'recombination' };
-    case 'stars': {
-      const myr = lerp(100, 400, t);
-      return { value: `t = ${Math.round(myr)} Myr`, epoch: 'cosmic dawn' };
-    }
-    case 'galaxies': {
-      const byr = lerp(1.0, 3.5, t);
-      return { value: `t = ${byr.toFixed(1)} Byr`, epoch: 'the great assembly' };
-    }
-    case 'collision': {
-      const byr = lerp(4.0, 10.5, t);
-      return { value: `t = ${byr.toFixed(1)} Byr`, epoch: 'the age of collisions' };
-    }
-    case 'here':
-      return { value: `t = 13.8 Byr`, epoch: 'now' };
-    default:
-      return { value: 't = 0', epoch: '' };
-  }
+  const age = logAge(p);
+  return { age: formatAge(age), temperature: formatTemperature(p >= 0.925 ? Math.log10(2.725) : logTemperature(age)), epoch: epochAt(p) };
 }
-
-// ---- Narrative script -----------------------------------------------------
-// Sparse, reverent, second person. Each beat fades across its [start,end].
-export const BEATS = [
-  {
-    start: 0.008,
-    end: 0.055,
-    kicker: 'i',
-    line: 'Nothing.<br>Not even the dark.',
-    sub: 'no space to cross · no time to keep',
-    align: 'center',
-  },
-  {
-    start: 0.058,
-    end: 0.108,
-    kicker: 'ii',
-    line: 'Only a single point,<br>holding <em>everything</em>.',
-    sub: 'move closer — it feels you',
-    align: 'center',
-  },
-  {
-    start: 0.115,
-    end: 0.146,
-    kicker: 'iii',
-    line: 'It cannot hold.',
-    sub: '',
-    align: 'center',
-  },
-  {
-    start: 0.156,
-    end: 0.198,
-    kicker: '',
-    line: 'Let there be —',
-    sub: '',
-    align: 'center',
-  },
-  {
-    start: 0.215,
-    end: 0.305,
-    kicker: 'iv',
-    line: 'In less than a heartbeat,<br>space outruns <em>light</em>.',
-    sub: 'the universe doubles · and doubles · and doubles',
-    align: 'low',
-  },
-  {
-    start: 0.335,
-    end: 0.435,
-    kicker: 'v',
-    line: 'Out of pure heat,<br>the first <em>matter</em>.',
-    sub: 'quarks — then the things they build',
-    align: 'low',
-  },
-  {
-    start: 0.465,
-    end: 0.56,
-    kicker: 'vi',
-    line: 'After 380,000 years of fog,<br>it clears — and <em>shines</em>.',
-    sub: 'the first light — still falling on us today',
-    align: 'low',
-  },
-  {
-    start: 0.585,
-    end: 0.68,
-    kicker: 'vii',
-    line: 'Gravity gathers the dark<br>until it catches <em>fire</em>.',
-    sub: 'the first stars ignite',
-    align: 'low',
-  },
-  {
-    start: 0.705,
-    end: 0.8,
-    kicker: 'viii',
-    line: 'A hundred billion suns<br>learn to turn <em>together</em>.',
-    sub: 'galaxies',
-    align: 'low',
-  },
-  {
-    start: 0.825,
-    end: 0.91,
-    kicker: 'ix',
-    line: 'And even galaxies<br>fall toward one another.',
-    sub: 'a gravitational dance across billions of years',
-    align: 'low',
-  },
-  {
-    start: 0.93,
-    end: 0.99,
-    kicker: 'x',
-    line: '13.8 billion years later,<br>a little of that first light<br>is <em>reading this</em>.',
-    sub: 'you are here',
-    align: 'center',
-  },
-];
-
-// A quieter documentary layer that runs above the poetic beats — the actual
-// physics of each epoch, so the scroll teaches as well as moves.
-export const CAPTIONS = [
-  { start: 0.015, end: 0.1, text: 'an imagined threshold · the earliest universe is still an open question' },
-  { start: 0.205, end: 0.305, text: 'inflation · in 10⁻³² s space swells by a factor of 10²⁶' },
-  { start: 0.335, end: 0.405, text: 'a plasma of quarks and gluons cools · they bind into protons and neutrons' },
-  { start: 0.405, end: 0.455, text: 'nucleosynthesis · the first nuclei — three-quarters hydrogen, one-quarter helium' },
-  { start: 0.47, end: 0.565, text: 'electrons fall into orbit · the first atoms form · the plasma fog turns transparent' },
-  { start: 0.59, end: 0.685, text: 'gravity draws cold hydrogen into knots until fusion ignites — the first starlight' },
-  { start: 0.71, end: 0.805, text: 'stars stream along filaments of dark matter · assembling the first galaxies' },
-  { start: 0.83, end: 0.915, text: 'over billions of years two galaxies spiral in · gas shocks and blazes with new stars' },
-  { start: 0.935, end: 0.995, text: 'the heavy atoms in your body were forged inside stars · you are the cosmos, aware of itself' },
-];
+export const readout = ({ value, power, unit }) => `${value}${power === undefined ? '' : `^${power}`}${unit ? ` ${unit}` : ''}`;

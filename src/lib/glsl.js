@@ -1,89 +1,104 @@
-// Shared GLSL chunks — 3D simplex + curl noise, used across scenes.
-// Ashima / Stefan Gustavson simplex noise (public domain), plus a curl
-// derived from it for organic, divergence-free particle flow.
+// Shared GLSL chunks (GLSL ES 3.00). Plain strings, composed with template literals.
 
-export const SIMPLEX_3D = /* glsl */ `
-vec4 permute(vec4 x){ return mod(((x*34.0)+1.0)*x, 289.0); }
-vec4 taylorInvSqrt(vec4 r){ return 1.79284291400159 - 0.85373472095314 * r; }
-
-float snoise(vec3 v){
-  const vec2 C = vec2(1.0/6.0, 1.0/3.0);
-  const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
-  vec3 i  = floor(v + dot(v, C.yyy));
-  vec3 x0 = v - i + dot(i, C.xxx);
-  vec3 g = step(x0.yzx, x0.xyz);
-  vec3 l = 1.0 - g;
-  vec3 i1 = min(g.xyz, l.zxy);
-  vec3 i2 = max(g.xyz, l.zxy);
-  vec3 x1 = x0 - i1 + 1.0 * C.xxx;
-  vec3 x2 = x0 - i2 + 2.0 * C.xxx;
-  vec3 x3 = x0 - 1.0 + 3.0 * C.xxx;
-  i = mod(i, 289.0);
-  vec4 p = permute(permute(permute(
-             i.z + vec4(0.0, i1.z, i2.z, 1.0))
-           + i.y + vec4(0.0, i1.y, i2.y, 1.0))
-           + i.x + vec4(0.0, i1.x, i2.x, 1.0));
-  float n_ = 1.0/7.0;
-  vec3 ns = n_ * D.wyz - D.xzx;
-  vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
-  vec4 x_ = floor(j * ns.z);
-  vec4 y_ = floor(j - 7.0 * x_);
-  vec4 x = x_ * ns.x + ns.yyyy;
-  vec4 y = y_ * ns.x + ns.yyyy;
-  vec4 h = 1.0 - abs(x) - abs(y);
-  vec4 b0 = vec4(x.xy, y.xy);
-  vec4 b1 = vec4(x.zw, y.zw);
-  vec4 s0 = floor(b0) * 2.0 + 1.0;
-  vec4 s1 = floor(b1) * 2.0 + 1.0;
-  vec4 sh = -step(h, vec4(0.0));
-  vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
-  vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
-  vec3 p0 = vec3(a0.xy, h.x);
-  vec3 p1 = vec3(a0.zw, h.y);
-  vec3 p2 = vec3(a1.xy, h.z);
-  vec3 p3 = vec3(a1.zw, h.w);
-  vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2,p2), dot(p3,p3)));
-  p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
-  vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
-  m = m * m;
-  return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
+// ---- Hashes and dither ----------------------------------------------------
+// Integer hashes: no trigonometry, no visible lattice on whole-pixel inputs.
+export const HASH = /* glsl */ `
+uint hashu(uint x){ x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u; return x; }
+float hash11(float n){ return float(hashu(floatBitsToUint(n + 1.37))) / 4294967295.0; }
+float hash21(vec2 p){ uvec2 q = uvec2(ivec2(floor(p)) + 32768); return float(hashu(q.x + hashu(q.y))) / 4294967295.0; }
+vec3 hash33(vec3 p){
+  uvec3 q = uvec3(ivec3(floor(p)) + 32768);
+  uint h = hashu(q.x + hashu(q.y + hashu(q.z)));
+  return vec3(h & 1023u, (h >> 10u) & 1023u, (h >> 20u) & 1023u) / 1023.0;
 }
+// Interleaved gradient noise (Jimenez): made to be averaged by a temporal filter.
+float ign(vec2 px, float frame){ px += 5.588238 * mod(frame, 64.0); return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))); }
+`;
 
-float fbm(vec3 p){
-  float f = 0.0;
-  float amp = 0.5;
-  for(int i = 0; i < 5; i++){
-    f += amp * snoise(p);
-    p *= 2.02;
-    amp *= 0.5;
+// ---- Tileable gradient / cellular noise, used only by the load-time bakes -
+export const TILE_NOISE = /* glsl */ `
+${HASH}
+vec3 grad3(vec3 c, float per){ return normalize(hash33(mod(c, per)) * 2.0 - 1.0 + 1e-4); }
+float perlin(vec3 p, float per){
+  vec3 i = floor(p), f = fract(p), u = f*f*f*(f*(f*6.0-15.0)+10.0);
+  float a = dot(grad3(i, per), f), b = dot(grad3(i+vec3(1,0,0), per), f-vec3(1,0,0));
+  float c = dot(grad3(i+vec3(0,1,0), per), f-vec3(0,1,0)), d = dot(grad3(i+vec3(1,1,0), per), f-vec3(1,1,0));
+  float e = dot(grad3(i+vec3(0,0,1), per), f-vec3(0,0,1)), g = dot(grad3(i+vec3(1,0,1), per), f-vec3(1,0,1));
+  float h = dot(grad3(i+vec3(0,1,1), per), f-vec3(0,1,1)), k = dot(grad3(i+vec3(1,1,1), per), f-vec3(1,1,1));
+  return mix(mix(mix(a,b,u.x), mix(c,d,u.x), u.y), mix(mix(e,g,u.x), mix(h,k,u.x), u.y), u.z) * 1.55;
+}
+float worley(vec3 p, float per){
+  vec3 i = floor(p), f = fract(p); float m = 1.0;
+  for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++) for(int z=-1;z<=1;z++){
+    vec3 o = vec3(x,y,z); vec3 r = o + hash33(mod(i+o, per) + 7.0) - f; m = min(m, dot(r,r));
   }
-  return f;
+  return sqrt(m);
 }
 `;
 
-export const CURL_3D = /* glsl */ `
-vec3 curlNoise(vec3 p){
-  const float e = 0.1;
-  vec3 dx = vec3(e, 0.0, 0.0);
-  vec3 dy = vec3(0.0, e, 0.0);
-  vec3 dz = vec3(0.0, 0.0, e);
+// ---- The baked noise volume, sampled at run time ---------------------------
+// r: perlin fbm   g: billowy (inverted cellular) fbm   b: ridged fbm   a: second perlin fbm
+export const NOISE = /* glsl */ `
+uniform highp sampler3D uNoise;
+vec4 n4(vec3 p){ return textureLod(uNoise, p, 0.0); }
+float fbm2(vec3 p){ return n4(p).r * 0.66 + n4(p * 2.73 + 0.37).r * 0.34; }
+float ridge2(vec3 p){ return n4(p).b * 0.64 + n4(p * 2.61 + 0.71).b * 0.36; }
+`;
 
-  float x1 = snoise(p + dy) - snoise(p - dy);
-  float x2 = snoise(p + dz) - snoise(p - dz);
-  float y1 = snoise(p + dz) - snoise(p - dz);
-  float y2 = snoise(p + dx) - snoise(p - dx);
-  float z1 = snoise(p + dx) - snoise(p - dx);
-  float z2 = snoise(p + dy) - snoise(p - dy);
-
-  return normalize(vec3(x1 - x2, y1 - y2, z1 - z2) / (2.0 * e));
+// ---- Camera ray for the full-screen volume passes --------------------------
+export const RAY = /* glsl */ `
+uniform vec3 uEye;
+uniform mat3 uCam;      // columns: right*tanX, up*tanY, forward (lens shift folded in)
+uniform float uFrameNo;
+uniform vec2 uJitter;   // sub-pixel offset, averaged by the temporal filter
+in vec2 vNdc;
+vec3 rayDir(){ return normalize(uCam * vec3(vNdc + uJitter, 1.0)); }
+vec2 sphereHit(vec3 ro, vec3 rd, float r){
+  float b = dot(ro, rd), c = dot(ro, ro) - r*r, h = b*b - c;
+  if(h < 0.0) return vec2(1.0, -1.0);
+  h = sqrt(h); return vec2(-b - h, -b + h);
 }
 `;
 
-// Soft round sprite mask for gl_PointCoord — a glowing dot with a hot core.
-export const POINT_MASK = /* glsl */ `
-float pointMask(vec2 uv){
-  float d = length(uv - 0.5);
-  float core = smoothstep(0.5, 0.0, d);
-  return pow(core, 1.6);
+// ---- Colour -----------------------------------------------------------------
+// Black-body tint, normalised to luminance ~1. x is kelvin / 1000.
+export const BLACKBODY = /* glsl */ `
+vec3 blackbody(float k){
+  k = clamp(k, 0.8, 40.0);
+  vec3 c;
+  c.r = k < 6.6 ? 1.0 : 1.2929 * pow(k * 10.0 - 60.0, -0.1332);
+  c.g = k < 6.6 ? 0.3901 * log(k * 10.0) - 0.6318 : 1.1299 * pow(k * 10.0 - 60.0, -0.0755);
+  c.b = k >= 6.6 ? 1.0 : (k <= 1.9 ? 0.0 : 0.5432 * log(k * 10.0 - 10.0) - 1.1963);
+  c = clamp(c, 0.0, 1.0); return c * c;
 }
+`;
+
+// ---- Particles --------------------------------------------------------------
+// The visitor's gravity: bends clip-space positions toward the pointer or finger.
+export const TOUCH = /* glsl */ `
+uniform vec4 uTouch;    // xy: pointer in ndc, z: pull, w: aspect
+vec4 gravitate(vec4 clip, float scale){
+  vec2 ndc = clip.xy / clip.w, d = (uTouch.xy - ndc) * vec2(uTouch.w, 1.0);
+  float r2 = dot(d, d), pull = uTouch.z * scale * exp(-r2 * 7.0);
+  vec2 swirl = vec2(-d.y, d.x) * 0.55;
+  vec2 move = (d + swirl) * pull / vec2(uTouch.w, 1.0);
+  return vec4((ndc + move) * clip.w, clip.zw);
+}
+`;
+
+// Energy-conserving point size: below ~1.6 px a star gets dimmer, not smaller,
+// which removes the shimmer that sub-pixel sprites have.
+export const POINT = /* glsl */ `
+uniform float uPx;      // drawing-buffer pixels per world unit at distance 1
+uniform float uDpr;
+float pointSize(float world, float dist, float maxPx, out float dim){
+  float s = world * uPx / max(dist, 1e-3), lo = 1.25 * uDpr;
+  float c = clamp(s, lo, maxPx * uDpr);
+  dim = min(1.0, (s * s) / (c * c));
+  return c;
+}
+`;
+export const SPRITE = /* glsl */ `
+float starSprite(vec2 pc){ float r2 = dot(pc - 0.5, pc - 0.5) * 4.0; if(r2 > 1.0) discard; float g = 1.0 - r2; return g*g*g*0.62 + exp(-r2 * 26.0); }
+float softSprite(vec2 pc){ float r2 = dot(pc - 0.5, pc - 0.5) * 4.0; if(r2 > 1.0) discard; float g = 1.0 - r2; return g*g; }
 `;

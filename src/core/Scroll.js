@@ -1,65 +1,58 @@
+import { ACTS } from './Timeline.js';
 import { clamp, damp } from '../lib/math.js';
 
-// Turns native scroll into a smoothed 0..1 journey progress.
-// The scrollbar IS cosmic time — so we give it a long, deliberate track.
+// Native scrolling, read as a smoothed 0..1 journey. Two damping stages in
+// series give the camera an eased start as well as an eased stop, so single
+// wheel notches never show up as jerks.
 export default class Scroll {
-  constructor({ vh = 1150 } = {}) {
-    this.track = document.getElementById('scroll-track');
-    this.trackVh = vh;
-    this.target = 0;
-    this.progress = 0;
-    this.velocity = 0;
-    this._last = 0;
-    this._enabled = false;
-
-    this._applyHeight();
-    window.addEventListener('resize', () => this._applyHeight(), { passive: true });
-    window.addEventListener('scroll', () => this._read(), { passive: true });
-    this._read();
+  constructor(canvas) {
+    this.canvas = canvas; this.target = this.mid = this.progress = this.velocity = 0;
+    this.reduced = false; this.driving = false;
+    addEventListener('scroll', () => { if (!this.driving) this.read(); this.onScroll?.(); }, { passive: true });
   }
+  // The large viewport height is used throughout, so a phone's collapsing
+  // address bar does not nudge time backwards or forwards.
+  get range() { return Math.max(1, document.documentElement.scrollHeight - this.canvas.clientHeight); }
+  measure() { this._range = this.range; this._w = this.canvas.clientWidth; this._h = this.canvas.clientHeight; }
+  // Turning a phone changes the track's length, and the browser reports a scroll
+  // before the new length is measured. Reading then would lose the moment.
+  get stale() { return this.canvas.clientWidth !== this._w || this.canvas.clientHeight !== this._h; }
+  read() { if (!this.stale) this.target = clamp(scrollY / (this._range || this.range)); }
 
-  _applyHeight() {
-    // Track height in px sets the total scrollable distance.
-    this.trackHeightPx = (this.trackVh / 100) * window.innerHeight;
-    if (this.track) this.track.style.height = `${this.trackHeightPx}px`;
-    this._read();
+  // Put the document at p. Jumps longer than a couple of acts would blur
+  // through billions of years, so they arrive directly instead of sweeping.
+  seek(p, cut = false) {
+    this.target = clamp(p);
+    scrollTo({ top: this.target * (this._range || this.range), behavior: 'instant' });
+    if (cut || this.reduced) { this.mid = this.progress = this.target; this.velocity = 0; }
   }
+  // Drift playback moves the document itself, so the scrollbar stays honest.
+  drive(p) {
+    this.driving = true; this.target = clamp(p);
+    scrollTo({ top: this.target * this._range, behavior: 'instant' });
+  }
+  release() { this.driving = false; this.read(); }
 
-  _read() {
-    const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    this.target = clamp(window.scrollY / max, 0, 1);
-  }
-
-  enable() {
-    this._enabled = true;
-  }
-
-  seek(value, immediate = false) {
-    const max = Math.max(1, document.documentElement.scrollHeight - innerHeight);
-    this.target = clamp(value, 0, 1);
-    window.scrollTo({ top: this.target * max, behavior: 'instant' });
-    if (immediate || this.reduced) this.progress = this.target;
-  }
-
-  // Programmatic reset to top (used by the "scroll again" loop).
-  reset() {
-    this.seek(0, this.reduced);
-  }
-
-  // Instant reset — used at "Begin" so the journey always opens at t = 0,
-  // even if the browser tried to restore a scroll position on refresh.
-  hardReset() {
-    window.scrollTo(0, 0);
-    this.target = 0;
-    this.progress = 0;
-    this.velocity = 0;
-  }
+  // After a resize or rotation, stay at the same moment.
+  hold() { const p = this.target; this.measure(); this.seek(p); }
 
   update(dt) {
-    const prev = this.progress;
-    // Lerp for that heavy, filmic scroll feel.
-    this.progress = this.reduced ? this.target : damp(this.progress, this.target, 5.5, dt);
-    this.velocity = dt > 0 ? (this.progress - prev) / dt : 0;
+    const before = this.progress;
+    if (this.reduced) this.mid = this.progress = this.target;
+    else {
+      this.mid = damp(this.mid, this.target, 9, dt); this.progress = damp(this.progress, this.mid, 9, dt);
+      if (Math.abs(this.target - this.progress) < 1e-6) this.progress = this.mid = this.target;
+    }
+    this.velocity = dt > 0 ? (this.progress - before) / dt : 0;
     return this.progress;
+  }
+}
+
+// Give each section its true place on the track, so headings, anchors and
+// assistive technology land on the right moment.
+export function placeSections() {
+  for (const a of ACTS) {
+    const el = document.querySelector(`[data-act="${a.id}"]`);
+    el?.style.setProperty('--from', a.start); el?.style.setProperty('--span', a.end - a.start);
   }
 }

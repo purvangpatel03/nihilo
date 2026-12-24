@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { ACTS, BANG_AT, localProgress } from '../core/Timeline.js';
-import { window01, clamp, lerp, smoothstep } from '../lib/math.js';
-
+import { ACTS, BANG_AT } from '../core/Timeline.js';
+import { clamp, smoothstep, lerp } from '../lib/math.js';
+import { bakeNoise, bakeSky, bakeGalaxyMaps, bakePortraits } from './bakes.js';
+import { pointShift } from './point.js';
 import Singularity from './scenes/Singularity.js';
 import BigBang from './scenes/BigBang.js';
 import Inflation from './scenes/Inflation.js';
@@ -11,189 +12,122 @@ import Stars from './scenes/Stars.js';
 import Galaxy from './scenes/Galaxy.js';
 import Collision from './scenes/Collision.js';
 import Resolution from './scenes/Resolution.js';
-import Starfield from './scenes/Starfield.js';
-import CosmicWeb from './CosmicWeb.js';
 
 const act = (id) => ACTS.find((a) => a.id === id);
 
-// Keyframe interpolation across the 0..1 journey.
-function kf(keys, p, key = 'v') {
-  if (p <= keys[0].p) return keys[0][key];
-  if (p >= keys[keys.length - 1].p) return keys[keys.length - 1][key];
-  for (let i = 0; i < keys.length - 1; i++) {
-    const a = keys[i];
-    const b = keys[i + 1];
-    if (p >= a.p && p <= b.p) {
-      const t = smoothstep(a.p, b.p, p);
-      return lerp(a[key], b[key], t);
-    }
-  }
-  return keys[keys.length - 1][key];
-}
+// The cast. `window` is [fade-in start, fully in, fully out start, gone];
+// neighbours overlap, so every cut is a dissolve between two moving cameras.
+// `look` is the act's colour grade.
+const CAST = [
+  { act: act('void'), World: Singularity, window: [-1, -0.5, 0.1135, 0.1145], look: { exposure: 1.0, bloom: 0.05, saturation: 1.05, vignette: 1, shadow: [0.92, 0.94, 1.08], light: [1, 0.99, 1.02], chroma: 0.0016 } },
+  { act: act('bang'), World: BigBang, window: [0.1125, 0.1135, 0.156, 0.176], look: { exposure: 1.0, bloom: 0.07, saturation: 1.08, vignette: 0.6, shadow: [1.04, 0.96, 1.02], light: [1.02, 1, 0.98], chroma: 0.002 } },
+  { act: act('inflation'), World: Inflation, window: [0.147, 0.166, 0.262, 0.288], look: { exposure: 1.0, bloom: 0.06, saturation: 1.05, vignette: 0.8, shadow: [0.90, 0.95, 1.12], light: [1, 0.99, 1.02], chroma: 0.0022 } },
+  { act: act('particles'), World: ParticleEra, window: [0.256, 0.288, 0.386, 0.412], look: { exposure: 1.0, bloom: 0.06, saturation: 1.05, vignette: 1, shadow: [1.04, 0.97, 0.98], light: [1.02, 1, 0.97], chroma: 0.0015 } },
+  { act: act('firstlight'), World: FirstLight, window: [0.380, 0.408, 0.505, 0.532], look: { exposure: 1.0, bloom: 0.05, saturation: 1.0, vignette: 0.8, shadow: [1.02, 0.98, 1.0], light: [1.02, 1, 0.97], chroma: 0.001 } },
+  { act: act('stars'), World: Stars, window: [0.502, 0.530, 0.628, 0.652], look: { exposure: 1.0, bloom: 0.055, saturation: 1.04, vignette: 1, shadow: [0.92, 0.97, 1.10], light: [1.01, 1, 0.99], chroma: 0.0012 } },
+  { act: act('galaxies'), World: Galaxy, window: [0.626, 0.652, 0.756, 0.772], look: { exposure: 1.0, bloom: 0.05, saturation: 1.05, vignette: 0.9, shadow: [0.94, 0.97, 1.08], light: [1.01, 1, 0.98], chroma: 0.0008 } },
+  { act: act('collision'), World: Collision, window: [0.750, 0.768, 0.880, 0.902], look: { exposure: 1.0, bloom: 0.055, saturation: 1.08, vignette: 0.9, shadow: [0.94, 0.96, 1.08], light: [1.01, 1, 0.98], chroma: 0.0008 } },
+  { act: act('here'), World: Resolution, window: [0.876, 0.902, 2, 3], look: { exposure: 1.0, bloom: 0.045, saturation: 1.0, vignette: 0.9, shadow: [0.97, 0.98, 1.05], light: [1, 1, 1], chroma: 0.0006 } },
+];
+
+const weightAt = ([a, b, c, d], p) => smoothstep(a, b, p) * (1 - smoothstep(c, d, p));
 
 export default class Cosmos {
-  constructor(experience, audio) {
-    this.exp = experience;
-    this.audio = audio;
-    this.root = new THREE.Group();
-    this.exp.scene.add(this.root);
-    this._bangFired = false;
-
-    // Scenes, each bound to an act.
-    this.singularity = new Singularity(this.exp, act('void'));
-    this.bigbang = new BigBang(this.exp, act('bang'));
-    this.inflation = new Inflation(this.exp, act('inflation'));
-    this.particles = new ParticleEra(this.exp, act('particles'));
-    this.firstlight = new FirstLight(this.exp, act('firstlight'));
-    this.stars = new Stars(this.exp, act('stars'));
-    this.galaxy = new Galaxy(this.exp, act('galaxies'));
-    this.collision = new Collision(this.exp, act('collision'));
-    this.resolution = new Resolution(this.exp, act('here'));
-    this.starfield = new Starfield(this.exp, act('inflation'));
-
-    // [scene, in0, in1, fadeLen] — overlapping windows give clean crossfades.
-    this.entries = [
-      { s: this.singularity, a: act('void'), w: [-0.05, 0.135, 0.03] },
-      { s: this.bigbang, a: act('bang'), w: [0.105, 0.215, 0.025] },
-      { s: this.inflation, a: act('inflation'), w: [0.19, 0.335, 0.03] },
-      { s: this.particles, a: act('particles'), w: [0.305, 0.465, 0.03] },
-      { s: this.firstlight, a: act('firstlight'), w: [0.435, 0.585, 0.03] },
-      { s: this.stars, a: act('stars'), w: [0.555, 0.705, 0.03] },
-      { s: this.galaxy, a: act('galaxies'), w: [0.675, 0.825, 0.03] },
-      { s: this.collision, a: act('collision'), w: [0.795, 0.935, 0.03] },
-      { s: this.resolution, a: act('here'), w: [0.905, 1.06, 0.03] },
-    ];
-
-    for (const e of this.entries) this.root.add(e.s.group);
-    this.root.add(this.starfield.group);
-    this.web = new CosmicWeb();
-    this.root.add(this.web.group);
-
-    // Camera choreography (z distance + slight elevation).
-    this.camZ = [
-      { p: 0.0, v: 13 }, { p: 0.11, v: 15 }, { p: 0.16, v: 17 }, { p: 0.2, v: 10 },
-      { p: 0.26, v: 16 }, { p: 0.32, v: 30 }, { p: 0.42, v: 33 }, { p: 0.45, v: 32 },
-      { p: 0.51, v: 30 }, { p: 0.57, v: 48 }, { p: 0.69, v: 60 },
-      { p: 0.81, v: 72 }, { p: 0.885, v: 58 }, { p: 0.92, v: 150 }, { p: 1.0, v: 168 },
-    ];
-    this.camY = [
-      { p: 0.0, v: 0 }, { p: 0.45, v: 0 }, { p: 0.57, v: 7 }, { p: 0.69, v: 18 },
-      { p: 0.81, v: 11 }, { p: 0.885, v: 9 }, { p: 0.92, v: 11 }, { p: 1.0, v: 8 },
-    ];
-    this.bloomKeys = [
-      { p: 0.0, v: 0.5 }, { p: 0.115, v: 0.6 }, { p: 0.16, v: 1.15 }, { p: 0.22, v: 0.85 },
-      { p: 0.32, v: 0.7 }, { p: 0.45, v: 0.68 }, { p: 0.57, v: 0.95 }, { p: 0.69, v: 0.88 },
-      { p: 0.81, v: 0.9 }, { p: 0.92, v: 0.7 }, { p: 1.0, v: 0.6 },
-    ];
-
-    this.bgKeys = [
-      { p: 0.0, c: new THREE.Color('#050308') },
-      { p: 0.16, c: new THREE.Color('#0a0512') },
-      { p: 0.32, c: new THREE.Color('#060409') },
-      { p: 0.45, c: new THREE.Color('#03070b') },
-      { p: 0.57, c: new THREE.Color('#070409') },
-      { p: 0.69, c: new THREE.Color('#05050d') },
-      { p: 0.81, c: new THREE.Color('#08040b') },
-      { p: 0.92, c: new THREE.Color('#02040a') },
-      { p: 1.0, c: new THREE.Color('#02030a') },
-    ];
-    this._bg = new THREE.Color('#050308');
-    this._camTarget = new THREE.Vector3();
+  constructor(stage, pointer) {
+    this.stage = stage; this.pointer = pointer;
+    this.baked = { noise: { value: null }, sky: { value: null }, map: { value: null }, portraits: { value: null } };
+    this.sim = { web: null, merger: null };
+    this.touch = { value: new THREE.Vector4(0, 0, 0, 1) };
+    this.cast = CAST.map((c) => ({ ...c, world: new c.World(this), ready: false }));
+    this.flash = 0; this.rest = 0;
+    this.only = new URLSearchParams(location.search).get('only');
   }
 
-  // Build every scene + precompile shaders during the veil so the journey
-  // never hitches once it starts.
-  warm() {
-    for (const e of this.entries) e.s.ensureBuilt();
-    this.starfield.ensureBuilt();
-    this.exp.renderer.compile(this.exp.scene, this.exp.camera);
+  // Every heavy task of the whole journey, in order of first appearance.
+  // Each yield is a chance to show a frame of the doorway.
+  *load(simulation) {
+    const { stage, baked } = this, [first, ...rest] = this.cast;
+    this.progress = 0.04;
+    yield* bakeNoise(stage, baked); this.progress = 0.12;
+    yield* first.world.build(); yield* this._warm(first); first.ready = true; this.progress = 0.2;
+    yield 'open';
+    yield* bakeGalaxyMaps(stage, baked); this.progress = 0.26;
+    yield* bakePortraits(stage, baked); this.progress = 0.32;
+    yield* bakeSky(stage, baked); this.progress = 0.38;
+    while (!simulation.result) yield 'wait';
+    Object.assign(this.sim, simulation.result); this.progress = 0.6;
+    for (const c of rest) { yield* c.world.build(); yield* this._warm(c); c.ready = true; this.progress += 0.05; yield; }
   }
 
-  _bgColor(p) {
-    const keys = this.bgKeys;
-    if (p <= keys[0].p) return this._bg.copy(keys[0].c);
-    if (p >= keys[keys.length - 1].p) return this._bg.copy(keys[keys.length - 1].c);
-    for (let i = 0; i < keys.length - 1; i++) {
-      if (p >= keys[i].p && p <= keys[i + 1].p) {
-        const t = smoothstep(keys[i].p, keys[i + 1].p, p);
-        return this._bg.copy(keys[i].c).lerp(keys[i + 1].c, t);
-      }
+  // Draw the act into the real targets at several moments, so every pipeline,
+  // texture and buffer it needs is on the GPU before anyone scrolls to it.
+  *_warm(c) {
+    const { stage } = this, look = { ...stage.look };
+    for (const t of [0.1, 0.5, 0.9]) {
+      const p = lerp(c.act.start, c.act.end, t);
+      this._pose(c, p, 1, 1, 1 / 60);
+      const keep = [stage.past, stage.next];
+      for (const a of [c.world]) a.prepass?.(stage);
+      if (c.world.volume) stage.blit(c.world.volume, stage.gas);
+      stage.renderer.setRenderTarget(stage.main);
+      if (c.world.scene) stage.renderer.render(c.world.scene, c.world.camera);
+      [stage.past, stage.next] = keep;
+      yield;
     }
-    return this._bg;
+    Object.assign(stage.look, look);
+    stage.cut();
   }
 
-  update(p, time, dt) {
-    const exp = this.exp;
-    this.web.update(p, time, exp.reducedMotion);
+  _pose(c, p, w, time, dt) {
+    const { act: a } = c, q = this.pointer.parallax;
+    c.world.update({ p, l: (p - a.start) / (a.end - a.start), w, time, dt, parallax: q, reduced: this.stage.reduced, veil: this.veil || 0 });
+  }
 
-    // ---- audio + visual bang trigger ----
-    if (p < BANG_AT - 0.04) this._bangFired = false;
-    if (!this._bangFired && p >= BANG_AT) {
-      this._bangFired = true;
-      this.audio?.triggerBang();
+  // p: journey progress, veil: 1 while the doorway is up, 0 once inside.
+  update(p, time, dt, veil = 0) {
+    const { stage, pointer } = this, active = [];
+    this.veil = veil;
+    this.touch.value.set(pointer.x, pointer.y, pointer.pull, stage.size.aspect);
+    let sum = 0; const L = stage.look, mix = { exposure: 0, bloom: 0, saturation: 0, vignette: 0, chroma: 0, shadow: [0, 0, 0], light: [0, 0, 0] };
+    for (const c of this.cast) {
+      if (!c.ready || (this.only && this.only !== c.act.id)) continue;
+      const w = this.only ? 1 : weightAt(c.window, p);
+      if (w <= 0.0005) continue;
+      this._pose(c, p, w, time, dt);
+      active.push(c.world); sum += w;
+      const look = c.look;
+      for (const k of ['exposure', 'bloom', 'saturation', 'vignette', 'chroma']) mix[k] += look[k] * w;
+      for (let i = 0; i < 3; i++) { mix.shadow[i] += look.shadow[i] * w; mix.light[i] += look.light[i] * w; }
     }
-
-    // proximity to the detonation (for flash / shake / chroma)
-    const bangProx = Math.exp(-Math.pow((p - BANG_AT) * 68, 2));
-
-    // ---- scenes ----
-    for (const e of this.entries) {
-      const [in0, in1, fl] = e.w;
-      const fade = window01(p, in0, in1, fl);
-      e.s.setFade(fade);
-      if (fade > 0.0015) {
-        e.s.update({
-          p,
-          local: localProgress(p, e.a),
-          fade,
-          time,
-          dt,
-          pointer: exp.pointer,
-          exp,
-        });
-      }
+    if (sum) {
+      for (const k of ['exposure', 'bloom', 'saturation', 'vignette', 'chroma']) L[k] = mix[k] / sum;
+      for (let i = 0; i < 3; i++) { L.shadow[i] = mix.shadow[i] / sum; L.light[i] = mix.light[i] / sum; }
     }
-    // persistent starfield: in after inflation, out during the final pull-back
-    const starFade = smoothstep(0.2, 0.34, p) * (1 - smoothstep(0.9, 0.97, p));
-    this.starfield.setFade(starFade);
-    if (starFade > 0.0015) {
-      this.starfield.update({ p, local: 0, fade: starFade, time, dt, pointer: exp.pointer, exp });
-    }
+    this._detonate(p, dt);
+    return active;
+  }
 
-    // ---- background ----
-    exp.scene.background = this._bgColor(p);
+  // The flash is governed in time as well as by the scroll: it rises over at
+  // least 150 ms, falls over at least a second, and cannot return at strength
+  // for two seconds, however fast someone scrubs across the moment.
+  // A jump across the moment is not the moment: no flash for a cut.
+  hush() { this.flash = 0; this.peaked = false; this.rest = 0; }
 
-    // ---- bloom ----
-    exp.bloomPass.strength = kf(this.bloomKeys, p);
-
-    // ---- grade pass (flash / chroma / exposure) ----
-    const g = exp.gradePass.uniforms;
-    g.uFlash.value = bangProx * (exp.reducedMotion ? 0.15 : .88);
-    const collision = window01(p, 0.81, 0.92, 0.03);
-    g.uChroma.value = exp.reducedMotion ? 0 : 0.0007 + bangProx * 0.004 + collision * 0.0015;
-    g.uExposure.value = 1.0 + bangProx * 0.15;
-
-    // ---- camera ----
-    const z = kf(this.camZ, p);
-    const y = kf(this.camY, p);
-    const px = exp.reducedMotion ? 0 : exp.pointer.x;
-    const py = exp.reducedMotion ? 0 : exp.pointer.y;
-    const parallax = clamp(z * 0.02, 0.25, 3.2);
-
-    // shake at the bang
-    const shake = exp.reducedMotion ? 0 : bangProx * .55;
-    const sx = Math.sin(time * 63.0) * shake;
-    const sy = Math.cos(time * 57.0) * shake;
-
-    const encounter = smoothstep(.81, .86, p) * (1 - smoothstep(.89, .93, p));
-    const orbit = Math.sin((p - .81) / .11 * Math.PI) * encounter;
-    exp.camera.position.set(px * parallax + sx + orbit * 13, y + py * parallax + sy + encounter * 4, z + encounter * 6);
-    const fieldOfView = 55 + smoothstep(.2, .26, p) * (1 - smoothstep(.27, .33, p)) * 12 - encounter * 4;
-    if (Math.abs(exp.camera.fov - fieldOfView) > .01) {
-      exp.camera.fov = fieldOfView;
-      exp.camera.updateProjectionMatrix();
-    }
-    this._camTarget.set(px * parallax * 0.4, y * 0.35 + py * parallax * 0.4, 0);
-    exp.camera.lookAt(this._camTarget);
+  _detonate(p, dt) {
+    const { stage } = this, u = stage.print.u, x = (p - BANG_AT) / 0.0075;
+    const want = x < -0.6 ? 0 : x < 0 ? smoothstep(-0.6, 0, x) : Math.exp(-x * 1.15);
+    const cap = stage.reduced ? 0.10 : this.rest > 0 ? 0.22 : 1;
+    const goal = want * cap;
+    this.flash = goal > this.flash ? Math.min(goal, this.flash + dt * 6.5) : Math.max(goal, this.flash - dt * 1.0);
+    if (stage.reduced) this.flash = goal;
+    if (this.flash > 0.45) this.peaked = true;
+    if (this.peaked && this.flash < 0.4) { this.peaked = false; this.rest = 2; }
+    this.rest = Math.max(0, this.rest - dt);
+    u.uFlash.value = this.flash;
+    u.uFocus.value.fromArray(pointShift(stage.size));
+    u.uStreak.value = this.flash * clamp(1.2 - Math.abs(x) * 0.35);
+    const ring = clamp((p - BANG_AT) / 0.036), live = ring > 0 && ring < 1 ? 1 : 0;
+    u.uShock.value.set(0.05 + Math.pow(ring, 0.8) * 2.6, 0.05 + ring * 0.22, stage.reduced ? 0 : live * 0.13 * (1 - ring), 0);
+    u.uLens.value.set(this.pointer.x, this.pointer.y, this.pointer.pull * 0.011, 0.012);
   }
 }
